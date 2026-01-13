@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+{% block content %}
+
+<div class="page-wrapper">
+  <div class="dashboard-shell">
+    
+    <!-- HEADER -->
+    <div class="d-flex flex-wrap justify-content-between align-items-start mb-3">
+      <div>
+        <h1 class="h4 mb-1">AI Analyst</h1>
+        <p class="mb-0 text-muted small">
+          Ask questions about your uploaded files. The bot will answer in 2–3 sentences and can generate charts when helpful.
+        </p>
+      </div>
+      <div class="text-end">
+        <span class="badge-soft">Powered by GPT-5-mini</span>
+        <div class="mt-1 small text-muted">
+          Voice: OpenAI TTS (coming soon)
+        </div>
+      </div>
+    </div>
+
+    <div class="row g-3">
+    
+      <!-- LEFT SECTION -->
+      <div class="col-md-4">
+        <div class="card mb-3">
+          <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Upload Supply Chain Files</span>
+            <span class="tag-pill">Excel • CSV • PDF • DOCX • TXT</span>
+          </div>
+          <div class="card-body">
+
+              <form action="{{ url_for('index') }}" method="post" enctype="multipart/form-data">
+                  <input type="file" name="files" class="form-control form-control-sm mb-2" required>
+                  <button type="submit" class="btn-glow btn-glow-primary w-100">
+                      Upload & Analyze
+                  </button>
+              </form>
+
+              <form action="{{ url_for('index') }}" method="get">
+                  <button type="submit" class="btn-glow btn-glow-danger w-100 mt-2">
+                    Restart (clear current dataset)
+                  </button>
+              </form>
+
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">Data Preview (first few rows)</div>
+          <div class="card-body">
+            {% if preview_html %}
+              <div class="preview-table-wrapper">{{ preview_html|safe }}</div>
+            {% else %}
+              <p class="small text-muted mb-0">
+                No dataset yet. Upload a file above to see a preview.
+              </p>
+            {% endif %}
+          </div>
+        </div>
+
+      </div>
+
+      <!-- RIGHT SECTION -->
+      <div class="col-md-8">
+
+        <!-- CHAT CARD -->
+        <div class="card mb-3">
+          <div class="card-header d-flex justify-content-between align-items-center">
+            <span>Chat with your data</span>
+
+            <div class="d-flex gap-2">
+              <button id="startVoiceBtn" class="btn-glow btn-glow-secondary btn-sm" disabled>🎙 Start Voice</button>
+              <button id="stopVoiceBtn" class="btn-glow btn-glow-danger btn-sm" disabled>⏹ Stop</button>
+            </div>
+          </div>
+
+          <div class="card-body">
+
+            <div id="chatBox" class="chat-box mb-2"></div>
+
+            <div class="d-flex gap-2">
+              <input id="textQuestion" type="text"
+                     class="form-control form-control-sm"
+                     placeholder="Ask e.g. 'Show weekly demand trend chart'">
+
+              <button id="askBtn" type="button" class="btn-glow btn-glow-primary btn-sm">Ask</button>
+            </div>
+
+          </div>
+        </div>
+
+        <!-- VISUAL INSIGHTS -->
+        <div class="card">
+          <div class="card-header">
+            Visual Insights (auto-generated from your questions)
+          </div>
+          <div class="card-body">
+            <p id="chartHint" class="small text-muted">
+              Chart will be generated from the current dataset based on your last question.
+            </p>
+
+            <div id="chartDisplayArea">
+              <canvas id="barChart" class="w-100 mb-3"></canvas>
+              <canvas id="pieChart" class="w-100"></canvas>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
+
+    </div>
+
+  </div>
+</div>
+
+<script>
+(function() {
+  const chatBox = document.getElementById("chatBox");
+  const inputEl = document.getElementById("textQuestion");
+  const askBtn = document.getElementById("askBtn");
+  const chartArea = document.getElementById("chartDisplayArea");
+  const chartHint = document.getElementById("chartHint");
+  const conversationHistory = [];
+
+  function appendMessage(text, from) {
+    const wrapper = document.createElement("div");
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    meta.textContent = from === "user" ? "👤 You" : "🤖 Bot";
+
+    const bubble = document.createElement("div");
+    bubble.className = "chat-bubble " + (from === "user" ? "chat-bubble-user" : "chat-bubble-bot");
+    bubble.textContent = text;
+
+    wrapper.appendChild(meta);
+    wrapper.appendChild(bubble);
+
+    chatBox.appendChild(wrapper);
+    chatBox.scrollTop = chatBox.scrollHeight;
+  }
+
+  async function sendQuestion() {
+    const trimmed = inputEl.value.trim();   // ⬅ use inputEl here
+    if (!trimmed) return;
+
+    appendMessage(trimmed, 'user');
+
+    conversationHistory.push({
+        role: 'user',
+        content: trimmed
+    });
+
+    inputEl.value = '';      // ⬅ use inputEl here
+    inputEl.focus();
+
+    const res = await fetch("/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+            question: trimmed,
+            history: conversationHistory
+        })
+    });
+
+    const data = await res.json();
+
+    const answer = data.answer || "[No answer returned]";
+    appendMessage(answer, 'bot');
+
+    conversationHistory.push({
+        role: 'assistant',
+        content: answer
+    });
+
+    // Chart handling
+    if (data.chart_labels && data.chart_values &&
+        data.chart_labels.length && data.chart_values.length) {
+      updateCharts(data.chart_labels, data.chart_values);
+    } else {
+      updateCharts([], []);  // clear or show "no chart" message
+    }
+}
+
+  let barChartInstance = null;
+  let pieChartInstance = null;
+
+  function updateCharts(labels, values) {
+    const barCtx = document.getElementById("barChart").getContext("2d");
+    const pieCtx = document.getElementById("pieChart").getContext("2d");
+
+    // If no data, clear charts and update hint
+    if (!labels.length || !values.length) {
+      if (barChartInstance) {
+        barChartInstance.destroy();
+        barChartInstance = null;
+      }
+      if (pieChartInstance) {
+        pieChartInstance.destroy();
+        pieChartInstance = null;
+      }
+      chartHint.textContent = "No chart data yet. Ask a chart-related question.";
+      return;
+    }
+
+    chartHint.textContent = "Chart generated from the current dataset based on your last question.";
+
+    // Destroy previous instances
+    if (barChartInstance) barChartInstance.destroy();
+    if (pieChartInstance) pieChartInstance.destroy();
+
+    barChartInstance = new Chart(barCtx, {
+      type: "bar",
+      data: {
+        labels: labels,
+        datasets: [{
+          label: "Value",
+          data: values
+        }]
+      },
+      options: {
+        responsive: true,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { autoSkip: true, maxRotation: 45, minRotation: 0 } }
+        }
+      }
+    });
+
+    pieChartInstance = new Chart(pieCtx, {
+      type: "pie",
+      data: {
+        labels: labels,
+        datasets: [{
+          data: values
+        }]
+      },
+      options: { responsive: true }
+    });
+  }
+
+
+  askBtn.addEventListener("click", sendQuestion);
+  inputEl.addEventListener("keydown", function(ev) {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      sendQuestion();
+    }
+  });
+})();
+</script>
+
+{% endblock %}

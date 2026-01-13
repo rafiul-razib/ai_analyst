@@ -1,0 +1,9 @@
+flask
+flask_sqlalchemy
+pandas
+openpyxl
+python-dotenv
+openai
+PyPDF2
+python-docx
+requests
